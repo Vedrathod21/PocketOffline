@@ -1,0 +1,21 @@
+{
+  "name": "pocketoffline",
+  "version": "1.0.0",
+  "description": "Cloud Dynasty PocketOffline — Offline-first micro-FSM companion for field service (checklists, forms, photos, signatures) with Jobber-ready sync",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npx serve public -p 4173",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.js",
+    "test:unit": "node tests/unit/outbox.test.js && node tests/unit/idb.test.js",
+    "build": "echo 'Static PWA — no build step required. Serve public/'",
+    "zip": "cd .. && zip -r pocketoffline-demo.zip pocketoffline -x '*/node_modules/*' '*/.git/*'"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0",
+    "fake-indexeddb": "^5.0.2"
+  },
+  "keywords": ["offline-first", "pwa", "field-service", "jobber", "cloud-dynasty"],
+  "author": "Cloud Dynasty / Infinity Dynasty",
+  "license": "MIT"
+}

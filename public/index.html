@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#030509" />
+  <meta name="description" content="PocketOffline by Cloud Dynasty — Offline-first work orders, checklists, photos & signatures for field teams." />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <title>PocketOffline · Cloud Dynasty</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,600;0,700;1,400&family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Header -->
+    <header class="cd-header" id="header">
+      <div class="cd-logo">
+        <span class="cd-mark">∞</span>
+        <span class="cd-wordmark">POCKETOFFLINE</span>
+      </div>
+      <div class="cd-status" id="statusBar">
+        <span class="cd-dot" id="netDot"></span>
+        <span id="netLabel">Checking…</span>
+      </div>
+    </header>
+
+    <!-- Main views -->
+    <main id="main">
+      <!-- Home / Job List -->
+      <section id="view-home" class="view active">
+        <div class="cd-hero">
+          <p class="cd-eyebrow">CLOUD DYNASTY</p>
+          <h1>Work orders that<br/>never wait for signal.</h1>
+          <p class="cd-sub">Offline-first checklists · forms · photos · signatures.<br/>Syncs to Jobber when you return to the light.</p>
+        </div>
+        <div class="cd-actions">
+          <button class="cd-btn primary" id="btnNewJob">+ New Offline Work Order</button>
+          <button class="cd-btn ghost" id="btnSeed">Load Demo Jobs</button>
+        </div>
+        <div class="cd-queue-banner" id="queueBanner" hidden>
+          <span id="queueCount">0</span> items waiting to sync
+          <button class="cd-btn tiny" id="btnForceSync">Sync Now</button>
+        </div>
+        <div class="job-list" id="jobList"></div>
+      </section>
+
+      <!-- Job Detail -->
+      <section id="view-job" class="view">
+        <button class="cd-back" id="btnBack">← Back</button>
+        <div class="job-header" id="jobHeader"></div>
+        <nav class="cd-tabs">
+          <button class="tab active" data-tab="checklist">Checklist</button>
+          <button class="tab" data-tab="form">Form</button>
+          <button class="tab" data-tab="photos">Photos</button>
+          <button class="tab" data-tab="signature">Signature</button>
+        </nav>
+        <div id="tab-checklist" class="tab-panel active"></div>
+        <div id="tab-form" class="tab-panel"></div>
+        <div id="tab-photos" class="tab-panel"></div>
+        <div id="tab-signature" class="tab-panel"></div>
+        <div class="cd-footer-actions">
+          <button class="cd-btn primary full" id="btnComplete">Mark Complete &amp; Queue Sync</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Toast -->
+    <div id="toast" class="cd-toast" hidden></div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js')
+          .then(reg => console.log('[SW] registered', reg.scope))
+          .catch(err => console.warn('[SW] failed', err));
+      });
+    }
+  </script>
+</body>
+</html>
