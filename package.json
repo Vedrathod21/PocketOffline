@@ -5,7 +5,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "npx serve public -p 4173",
+    "dev": "node server.js",
+    "start": "node server.js",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.js",
     "test:unit": "node tests/unit/outbox.test.js && node tests/unit/idb.test.js",
     "build": "echo 'Static PWA — no build step required. Serve public/'",
@@ -17,5 +18,8 @@
   },
   "keywords": ["offline-first", "pwa", "field-service", "jobber", "cloud-dynasty"],
   "author": "Cloud Dynasty / Infinity Dynasty",
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "express": "^5.3.0"
+  }
 }
