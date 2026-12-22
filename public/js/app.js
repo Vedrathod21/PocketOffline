@@ -1,474 +1,467 @@
 /**
- * PocketOffline — Main Application
- * Cloud Dynasty · Offline-first micro-FSM companion
+ * PocketOffline — Main Application Shell & Router
+ * Cloud Dynasty · Offline-First Field Service Management Platform
  */
 
 import {
-  putJob, getJob, getAllJobs, addOutbox, getPendingOutbox,
-  putPhoto, getPhotosForJob, uuid
+  getAllJobs, getAllCustomers, getAllTechnicians, getAllInvoices,
+  getAllNotifications, markNotificationRead, markAllNotificationsRead, clearNotifications
 } from './db.js';
-import { processOutbox, watchOnline } from './sync.js';
+import { processOutbox, watchOnline, getOutboxSummary, getBackendSyncStatus } from './sync.js';
+import {
+  appState, loadSettings, saveSettings, toast, openModal, setNavHandler, refreshNotificationBadge, notifyUser
+} from './store.js';
+import { renderDashboardView } from './views/dashboard.js';
+import { renderDynastyView } from './views/dynasty.js';
+import { renderJobsView, renderJobDetailView, openJobEditorModal } from './views/jobs.js';
+import { renderCustomersView } from './views/customers.js';
+import { renderTechniciansView } from './views/technicians.js';
+import { renderInvoicesView } from './views/invoices.js';
+import { renderReportsView } from './views/reports.js';
+import { renderSyncCenterView } from './views/sync-center.js';
+import { renderSettingsView } from './views/settings.js';
+import { escapeHtml, formatRelative, isJobOverdue } from './utils.js';
 
-// ---------- State ----------
-let currentJobId = null;
-let isOnline = navigator.onLine;
+const ROUTE_TITLES = {
+  dashboard: 'PocketOffline',
+  jobs: 'Work Orders',
+  'job-detail': 'Work Order Detail',
+  customers: 'Customers',
+  technicians: 'Technicians',
+  invoices: 'Billing & Estimates',
+  reports: 'Reports & Analytics',
+  sync: 'Sync Queue',
+  dynasty: 'Cloud Dynasty',
+  settings: 'Settings'
+};
 
-// ---------- DOM helpers ----------
-const $ = (sel) => document.querySelector(sel);
-const $$ = (sel) => document.querySelectorAll(sel);
+// ---------- PWA Install Controller ----------
+let deferredInstallPrompt = null;
+const isIOSDevice = () => /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+const isStandaloneMode = () =>
+  window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 
-function toast(msg, ms = 2800) {
-  const el = $('#toast');
-  el.textContent = msg;
-  el.hidden = false;
-  el.classList.add('show');
-  setTimeout(() => {
-    el.classList.remove('show');
-    el.hidden = true;
-  }, ms);
-}
-
-function showView(name) {
-  $$('.view').forEach(v => v.classList.remove('active'));
-  $(`#view-${name}`).classList.add('active');
-}
-
-// ---------- Network status ----------
-function updateNetUI(online) {
-  isOnline = online;
-  const dot = $('#netDot');
-  const label = $('#netLabel');
-  if (online) {
-    dot.className = 'cd-dot online';
-    label.textContent = 'Online';
-  } else {
-    dot.className = 'cd-dot offline';
-    label.textContent = 'Offline';
-  }
-}
-
-watchOnline(async (online) => {
-  updateNetUI(online);
-  if (online) {
-    toast('Back online — syncing…');
-    const result = await processOutbox();
-    if (result.processed > 0) {
-      toast(`Synced ${result.processed} item(s)`);
-      await refreshQueueBanner();
-      await renderJobList();
+const pwaInstall = {
+  canPrompt: () => Boolean(deferredInstallPrompt),
+  isIOS: isIOSDevice,
+  isStandalone: isStandaloneMode,
+  promptInstall: async () => {
+    if (!deferredInstallPrompt) return false;
+    await deferredInstallPrompt.prompt();
+    const { outcome } = await deferredInstallPrompt.userChoice;
+    if (outcome === 'accepted') {
+      deferredInstallPrompt = null;
+      updateInstallButton();
+      toast('PocketOffline installed', { type: 'success' });
+      return true;
     }
+    return false;
   }
-});
+};
 
-// ---------- Queue banner ----------
-async function refreshQueueBanner() {
-  const pending = await getPendingOutbox();
-  const banner = $('#queueBanner');
-  if (pending.length) {
-    banner.hidden = false;
-    $('#queueCount').textContent = pending.length;
-  } else {
-    banner.hidden = true;
-  }
-}
-
-// ---------- Demo seed ----------
-const DEMO_JOBS = [
-  {
-    id: 'demo-1',
-    title: 'HVAC Filter Replacement',
-    client: 'Meridian Towers',
-    address: 'Basement Mech Room B-12',
-    status: 'open',
-    syncStatus: 'local',
-    checklist: [
-      { id: 'c1', text: 'Shut down unit & lockout', done: false },
-      { id: 'c2', text: 'Remove old filter & bag', done: false },
-      { id: 'c3', text: 'Install new MERV-13 filter', done: false },
-      { id: 'c4', text: 'Inspect belts & bearings', done: false },
-      { id: 'c5', text: 'Restart & verify airflow', done: false }
-    ],
-    form: {
-      filterSize: '',
-      serial: '',
-      notes: '',
-      hours: ''
-    },
-    signature: null,
-    createdAt: Date.now() - 86400000,
-    updatedAt: Date.now() - 3600000
-  },
-  {
-    id: 'demo-2',
-    title: 'Boiler Safety Inspection',
-    client: 'Rural School District',
-    address: 'Main Plant — No cell coverage',
-    status: 'open',
-    syncStatus: 'local',
-    checklist: [
-      { id: 'c1', text: 'Visual inspection of vessel', done: false },
-      { id: 'c2', text: 'Test low-water cutoff', done: false },
-      { id: 'c3', text: 'Check relief valve operation', done: false },
-      { id: 'c4', text: 'Record pressure & temp', done: false },
-      { id: 'c5', text: 'Sign safety log', done: false }
-    ],
-    form: {
-      pressure: '',
-      temperature: '',
-      notes: '',
-      inspector: ''
-    },
-    signature: null,
-    createdAt: Date.now() - 172800000,
-    updatedAt: Date.now() - 7200000
-  }
-];
-
-async function seedDemo() {
-  for (const j of DEMO_JOBS) {
-    await putJob({ ...j });
-  }
-  toast('Demo jobs loaded');
-  await renderJobList();
-}
-
-// ---------- Job list ----------
-async function renderJobList() {
-  const list = $('#jobList');
-  const jobs = await getAllJobs();
-  if (!jobs.length) {
-    list.innerHTML = `<div class="empty">No work orders yet.<br/>Create one or load demo data.</div>`;
+function updateInstallButton() {
+  const btn = document.getElementById('btnInstallPwa');
+  if (!btn) return;
+  if (isStandaloneMode()) {
+    btn.hidden = true;
     return;
   }
-  list.innerHTML = jobs.map(j => `
-    <article class="job-card" data-id="${j.id}">
-      <h3>${escapeHtml(j.title)}</h3>
-      <div class="meta">
-        <span>${escapeHtml(j.client || '')}</span>
-        <span class="badge ${j.syncStatus === 'synced' ? 'synced' : j.status === 'complete' ? 'complete' : 'pending'}">
-          ${j.syncStatus === 'synced' ? 'Synced' : j.status === 'complete' ? 'Complete' : 'Local'}
-        </span>
+  if (deferredInstallPrompt) {
+    btn.hidden = false;
+    btn.textContent = 'Install App';
+  } else if (isIOSDevice()) {
+    btn.hidden = false;
+    btn.textContent = 'Install';
+  } else {
+    btn.hidden = true;
+  }
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  updateInstallButton();
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  updateInstallButton();
+  toast('Installed for offline use', { type: 'success' });
+});
+
+// ---------- Network & Sync UI ----------
+async function refreshGlobalIndicators() {
+  const summary = await getOutboxSummary();
+  appState.syncSummary = summary;
+  const attn = summary.pending + summary.failed + summary.conflict;
+
+  const sideSyncBadge = document.getElementById('sideSyncBadge');
+  if (sideSyncBadge) {
+    sideSyncBadge.textContent = attn > 0 ? String(attn) : '';
+    sideSyncBadge.hidden = attn === 0;
+  }
+
+  const netLabel = document.getElementById('netLabel');
+  const netDot = document.getElementById('netDot');
+  const offlineBanner = document.getElementById('offlineBanner');
+  if (netDot) netDot.className = `po-conn-dot ${appState.isOnline ? 'online' : 'offline'}`;
+  if (netLabel) netLabel.textContent = appState.isOnline ? 'Online' : 'Offline';
+  if (offlineBanner) offlineBanner.hidden = appState.isOnline;
+
+  const themeBtn = document.getElementById('btnThemeToggle');
+  if (themeBtn) {
+    const isLight = appState.settings.theme === 'light';
+    themeBtn.setAttribute('aria-label', isLight ? 'Switch to dark theme' : 'Switch to light theme');
+    themeBtn.title = isLight ? 'Dark theme' : 'Light theme';
+  }
+
+  await refreshNotificationBadge();
+}
+
+async function checkOverdueReminders() {
+  if (!appState.settings.notifyReminders) return;
+  const jobs = await getAllJobs();
+  const overdue = jobs.filter(isJobOverdue);
+  if (overdue.length > 0) {
+    const existing = await getAllNotifications();
+    const recentlyAlerted = existing.some(
+      (n) => n.entityType === 'overdue_check' && Date.now() - n.createdAt < 3_600_000 * 6
+    );
+    if (!recentlyAlerted) {
+      await notifyUser({
+        title: `${overdue.length} overdue work order${overdue.length === 1 ? '' : 's'}`,
+        body: overdue.slice(0, 2).map((j) => j.title).join(', '),
+        level: 'warning',
+        entityType: 'overdue_check'
+      });
+    }
+  }
+}
+
+// ---------- Notifications Drawer ----------
+async function openNotificationsModal() {
+  const list = await getAllNotifications();
+  openModal({
+    title: 'Notifications',
+    size: 'sm',
+    bodyHtml: list.length
+      ? `
+        <ul class="po-list-clean">
+          ${list.map((n) => `
+            <li class="po-list-row ${n.read ? 'is-read' : ''}" data-nid="${escapeHtml(n.id)}">
+              <div class="po-list-main">
+                <span class="po-list-title">${escapeHtml(n.title)}</span>
+                ${n.body ? `<span class="po-list-meta">${escapeHtml(n.body)}</span>` : ''}
+                <span class="po-list-meta tabular">${escapeHtml(formatRelative(n.createdAt))}</span>
+              </div>
+              ${!n.read ? `<button type="button" class="po-link-btn" data-mark-read="${escapeHtml(n.id)}">Read</button>` : ''}
+            </li>
+          `).join('')}
+        </ul>
+      `
+      : '<div class="po-chart-empty">You are all caught up.</div>',
+    footerHtml: list.length
+      ? '<button type="button" class="po-btn ghost sm" id="notifClearAll">Clear All</button><button type="button" class="po-btn primary sm" id="notifReadAll">Mark All Read</button>'
+      : '',
+    onMount: (modal, close) => {
+      modal.querySelectorAll('[data-mark-read]').forEach((b) => {
+        b.addEventListener('click', async () => {
+          await markNotificationRead(b.dataset.markRead);
+          await refreshNotificationBadge();
+          openNotificationsModal();
+        });
+      });
+      modal.querySelector('#notifReadAll')?.addEventListener('click', async () => {
+        await markAllNotificationsRead();
+        await refreshNotificationBadge();
+        close();
+      });
+      modal.querySelector('#notifClearAll')?.addEventListener('click', async () => {
+        await clearNotifications();
+        await refreshNotificationBadge();
+        close();
+      });
+    }
+  });
+}
+
+// ---------- Mobile More Menu ----------
+function openMoreMenuModal() {
+  openModal({
+    title: 'More Sections',
+    size: 'sm',
+    bodyHtml: `
+      <div class="po-more-grid">
+        ${[
+          ['technicians', 'Technicians', 'Team profiles, roles & hours'],
+          ['reports', 'Reports', 'Analytics, CSV & printable PDFs'],
+          ['sync', 'Sync Queue', 'Outbox, retries, quota & backups'],
+          ['dynasty', 'Dynasty Brand', 'Seven pillars, palette & typography'],
+          ['settings', 'Settings', 'Theme, business profile & consent']
+        ].map(([route, label, desc]) => `
+          <button type="button" class="po-more-item" data-more-nav="${route}">
+            <strong>${label}</strong>
+            <span>${desc}</span>
+          </button>
+        `).join('')}
       </div>
-      <div class="meta" style="margin-top:6px">${escapeHtml(j.address || '')}</div>
-    </article>
-  `).join('');
-
-  list.querySelectorAll('.job-card').forEach(card => {
-    card.addEventListener('click', () => openJob(card.dataset.id));
+    `,
+    onMount: (modal, close) => {
+      modal.querySelectorAll('[data-more-nav]').forEach((b) => {
+        b.addEventListener('click', () => {
+          close();
+          navigate(b.dataset.moreNav);
+        });
+      });
+    }
   });
 }
 
-function escapeHtml(s) {
-  return String(s || '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
-}
+// ---------- Router ----------
+async function navigate(route, params = {}) {
+  appState.route = route;
+  if (params.jobId) {
+    appState.selectedJobId = params.jobId;
+    appState.jobTab = params.tab || 'overview';
+  }
+  const titleEl = document.getElementById('topbarTitle');
+  if (titleEl) titleEl.textContent = ROUTE_TITLES[route] || 'PocketOffline';
 
-// ---------- New job ----------
-async function createNewJob() {
-  const id = uuid();
-  const job = {
-    id,
-    title: 'New Work Order',
-    client: 'Field Client',
-    address: 'Location TBD',
-    status: 'open',
-    syncStatus: 'local',
-    checklist: [
-      { id: uuid(), text: 'Arrive on site & safety check', done: false },
-      { id: uuid(), text: 'Perform primary task', done: false },
-      { id: uuid(), text: 'Clean up & document', done: false }
-    ],
-    form: { notes: '', hours: '', parts: '' },
-    signature: null,
-    createdAt: Date.now(),
-    updatedAt: Date.now()
+  document.querySelectorAll('[data-route]').forEach((el) => {
+    const active = el.dataset.route === route || (route === 'job-detail' && el.dataset.route === 'jobs');
+    el.classList.toggle('active', active);
+    if (active) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
+  });
+
+  const viewRoot = document.getElementById('viewRoot');
+  if (!viewRoot) return;
+  const ctx = {
+    onDataChanged: refreshGlobalIndicators,
+    pwaInstall,
+    createForJobId: params.createForJobId || null,
+    onNewJob: () => openJobEditorModal(null, {
+      onSaved: async (created) => {
+        await refreshGlobalIndicators();
+        navigate('job-detail', { jobId: created.id });
+      }
+    })
   };
-  await putJob(job);
-  toast('Work order created offline');
-  await renderJobList();
-  openJob(id);
+
+  try {
+    if (route === 'dashboard') await renderDashboardView(viewRoot, ctx);
+    else if (route === 'jobs') await renderJobsView(viewRoot, ctx);
+    else if (route === 'job-detail') await renderJobDetailView(viewRoot, appState.selectedJobId, ctx);
+    else if (route === 'customers') await renderCustomersView(viewRoot, ctx);
+    else if (route === 'technicians') await renderTechniciansView(viewRoot, ctx);
+    else if (route === 'invoices') await renderInvoicesView(viewRoot, ctx);
+    else if (route === 'reports') await renderReportsView(viewRoot, ctx);
+    else if (route === 'sync') await renderSyncCenterView(viewRoot, ctx);
+    else if (route === 'dynasty') await renderDynastyView(viewRoot, ctx);
+    else if (route === 'settings') await renderSettingsView(viewRoot, ctx);
+    else await renderDashboardView(viewRoot, ctx);
+  } catch (err) {
+    console.error('[router] render error:', err);
+    viewRoot.innerHTML = `
+      <div class="po-empty-panel">
+        <h2>Unable to load this view</h2>
+        <p>${escapeHtml(err?.message || 'An unexpected local storage error occurred.')}</p>
+        <button type="button" class="po-btn primary" id="retryViewBtn">Return to PocketOffline</button>
+      </div>
+    `;
+    viewRoot.querySelector('#retryViewBtn')?.addEventListener('click', () => navigate('dashboard'));
+  }
+
+  window.scrollTo({ top: 0, behavior: 'auto' });
+  await refreshGlobalIndicators();
 }
 
-// ---------- Open job ----------
-async function openJob(id) {
-  currentJobId = id;
-  const job = await getJob(id);
-  if (!job) return;
+setNavHandler(navigate);
 
-  showView('job');
-  $('#jobHeader').innerHTML = `
-    <h2>${escapeHtml(job.title)}</h2>
-    <div class="addr">${escapeHtml(job.client)} · ${escapeHtml(job.address)}</div>
-  `;
+// ---------- Global Quick Search ----------
+async function openGlobalSearchModal() {
+  const [jobs, customers, technicians, invoices] = await Promise.all([
+    getAllJobs(), getAllCustomers(), getAllTechnicians(), getAllInvoices()
+  ]);
 
-  renderChecklist(job);
-  renderForm(job);
-  renderPhotos(job);
-  renderSignature(job);
+  openModal({
+    title: 'Search Workspace',
+    size: 'md',
+    bodyHtml: `
+      <input type="search" id="gsInput" class="po-input" placeholder="Search jobs, customers, technicians, invoices…" autocomplete="off" />
+      <div id="gsResults" style="margin-top:14px"></div>
+    `,
+    onMount: (modal, close) => {
+      const input = modal.querySelector('#gsInput');
+      const results = modal.querySelector('#gsResults');
 
-  // tabs
-  $$('.cd-tabs .tab').forEach(t => {
-    t.classList.toggle('active', t.dataset.tab === 'checklist');
+      const render = (q) => {
+        const needle = q.trim().toLowerCase();
+        const items = [];
+        for (const j of jobs) {
+          if (!needle || `${j.title} ${j.client} ${j.address}`.toLowerCase().includes(needle)) {
+            items.push({ kind: 'Work Order', title: j.title, meta: `${j.client || ''} · ${j.status}`, action: () => navigate('job-detail', { jobId: j.id }) });
+          }
+        }
+        for (const c of customers) {
+          if (!needle || `${c.name} ${c.contactName || ''} ${c.email || ''}`.toLowerCase().includes(needle)) {
+            items.push({ kind: 'Customer', title: c.name, meta: c.contactName || c.email || 'CRM Profile', action: () => navigate('customers') });
+          }
+        }
+        for (const t of technicians) {
+          if (!needle || `${t.name} ${t.specialty || ''} ${t.role}`.toLowerCase().includes(needle)) {
+            items.push({ kind: 'Technician', title: t.name, meta: `${t.role} · ${t.specialty || 'Field'}`, action: () => navigate('technicians') });
+          }
+        }
+        for (const inv of invoices) {
+          if (!needle || `${inv.number} ${inv.customerName || ''} ${inv.docType}`.toLowerCase().includes(needle)) {
+            items.push({ kind: inv.docType === 'estimate' ? 'Estimate' : 'Invoice', title: inv.number, meta: `${inv.customerName || ''} · ${inv.status}`, action: () => navigate('invoices') });
+          }
+        }
+
+        const shown = items.slice(0, 14);
+        results.innerHTML = shown.length
+          ? `<ul class="po-list-clean">${shown.map((it, idx) => `
+              <li class="po-list-row">
+                <div class="po-list-main">
+                  <span class="po-list-title">${escapeHtml(it.title)}</span>
+                  <span class="po-list-meta">${escapeHtml(it.kind)} · ${escapeHtml(it.meta)}</span>
+                </div>
+                <button type="button" class="po-link-btn" data-gs-idx="${idx}">Open</button>
+              </li>
+            `).join('')}</ul>`
+          : '<div class="po-chart-empty">No matching local records found.</div>';
+
+        results.querySelectorAll('[data-gs-idx]').forEach((b) => {
+          b.addEventListener('click', () => {
+            close();
+            shown[Number(b.dataset.gsIdx)].action();
+          });
+        });
+      };
+
+      render('');
+      input.addEventListener('input', () => render(input.value));
+      setTimeout(() => input.focus(), 40);
+    }
   });
-  $$('.tab-panel').forEach(p => p.classList.remove('active'));
-  $('#tab-checklist').classList.add('active');
 }
 
-function renderChecklist(job) {
-  const panel = $('#tab-checklist');
-  panel.innerHTML = (job.checklist || []).map(item => `
-    <div class="checklist-item ${item.done ? 'done' : ''}" data-cid="${item.id}">
-      <input type="checkbox" id="chk-${item.id}" ${item.done ? 'checked' : ''} />
-      <label for="chk-${item.id}">${escapeHtml(item.text)}</label>
-    </div>
-  `).join('') || '<div class="empty">No checklist items</div>';
+// ---------- Wire Global Controls ----------
+function wireShellEvents() {
+  document.querySelectorAll('[data-route]').forEach((btn) => {
+    btn.addEventListener('click', () => navigate(btn.dataset.route));
+  });
 
-  panel.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-    cb.addEventListener('change', async () => {
-      const cid = cb.closest('.checklist-item').dataset.cid;
-      const j = await getJob(currentJobId);
-      const item = j.checklist.find(c => c.id === cid);
-      if (item) {
-        item.done = cb.checked;
-        j.updatedAt = Date.now();
-        await putJob(j);
-        cb.closest('.checklist-item').classList.toggle('done', cb.checked);
+  document.getElementById('btnGlobalSearch')?.addEventListener('click', openGlobalSearchModal);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) && !document.body.classList.contains('modal-open')) {
+      e.preventDefault();
+      openGlobalSearchModal();
+    }
+  });
+
+  document.getElementById('btnMobileMore')?.addEventListener('click', openMoreMenuModal);
+  document.getElementById('btnHeaderNew')?.addEventListener('click', () => {
+    openJobEditorModal(null, {
+      onSaved: async (created) => {
+        await refreshGlobalIndicators();
+        navigate('job-detail', { jobId: created.id });
       }
     });
   });
-}
 
-function renderForm(job) {
-  const panel = $('#tab-form');
-  const f = job.form || {};
-  panel.innerHTML = `
-    <div class="form-group">
-      <label>Hours on site</label>
-      <input type="number" step="0.25" id="f-hours" value="${escapeHtml(f.hours || '')}" placeholder="e.g. 1.5" />
-    </div>
-    <div class="form-group">
-      <label>Parts used / Filter size</label>
-      <input type="text" id="f-parts" value="${escapeHtml(f.parts || f.filterSize || '')}" placeholder="Optional" />
-    </div>
-    <div class="form-group">
-      <label>Serial / Asset ID</label>
-      <input type="text" id="f-serial" value="${escapeHtml(f.serial || '')}" placeholder="Optional" />
-    </div>
-    <div class="form-group">
-      <label>Technician notes</label>
-      <textarea id="f-notes" placeholder="Observations, issues, recommendations…">${escapeHtml(f.notes || '')}</textarea>
-    </div>
-  `;
-
-  ['f-hours', 'f-parts', 'f-serial', 'f-notes'].forEach(fid => {
-    const el = document.getElementById(fid);
-    if (!el) return;
-    el.addEventListener('change', async () => {
-      const j = await getJob(currentJobId);
-      j.form = j.form || {};
-      if (fid === 'f-hours') j.form.hours = el.value;
-      if (fid === 'f-parts') j.form.parts = el.value;
-      if (fid === 'f-serial') j.form.serial = el.value;
-      if (fid === 'f-notes') j.form.notes = el.value;
-      j.updatedAt = Date.now();
-      await putJob(j);
-    });
+  document.getElementById('btnThemeToggle')?.addEventListener('click', async () => {
+    const next = appState.settings.theme === 'light' ? 'dark' : 'light';
+    await saveSettings({ theme: next });
+    await refreshGlobalIndicators();
   });
-}
 
-async function renderPhotos(job) {
-  const panel = $('#tab-photos');
-  const photos = await getPhotosForJob(job.id);
-  panel.innerHTML = `
-    <div class="photo-actions">
-      <button class="cd-btn ghost" id="btnCapture">📷 Capture / Add Photo</button>
-      <input type="file" id="photoInput" accept="image/*" capture="environment" />
-    </div>
-    <div class="photo-grid" id="photoGrid">
-      ${photos.map(p => `<img class="photo-thumb" src="${p.dataUrl}" alt="job photo" />`).join('')}
-    </div>
-    ${photos.length === 0 ? '<div class="empty">No photos yet</div>' : ''}
-  `;
+  document.getElementById('btnNotifications')?.addEventListener('click', openNotificationsModal);
 
-  $('#btnCapture').addEventListener('click', () => $('#photoInput').click());
-  $('#photoInput').addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const photo = {
-        id: uuid(),
-        jobId: job.id,
-        dataUrl: reader.result,
-        name: file.name,
-        size: file.size,
-        createdAt: Date.now()
-      };
-      await putPhoto(photo);
-      // also queue a sync op
-      await addOutbox({
-        opId: uuid(),
-        type: 'ADD_PHOTO',
-        jobId: job.id,
-        photoId: photo.id,
-        status: 'pending',
-        createdAt: Date.now(),
-        payload: { name: photo.name, size: photo.size }
+  document.getElementById('btnInstallPwa')?.addEventListener('click', async () => {
+    if (deferredInstallPrompt) {
+      await pwaInstall.promptInstall();
+    } else if (isIOSDevice()) {
+      openModal({
+        title: 'Install on iPhone / iPad',
+        size: 'sm',
+        bodyHtml: '<p class="po-modal-copy">Tap the <strong>Share</strong> button in Safari, then choose <strong>Add to Home Screen</strong> to launch PocketOffline offline.</p>'
       });
-      await refreshQueueBanner();
-      toast('Photo saved offline');
-      renderPhotos(job);
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-function renderSignature(job) {
-  const panel = $('#tab-signature');
-  panel.innerHTML = `
-    <p style="font-size:13px;color:var(--cd-muted);margin-bottom:10px">Customer / tech signature</p>
-    <canvas id="sigCanvas" width="400" height="180"></canvas>
-    <div class="sig-actions">
-      <button class="cd-btn ghost" id="btnClearSig">Clear</button>
-      <button class="cd-btn primary" id="btnSaveSig">Save Signature</button>
-    </div>
-    ${job.signature ? '<p style="margin-top:12px;font-size:13px;color:#3dd68c">✓ Signature on file</p>' : ''}
-  `;
-
-  const canvas = $('#sigCanvas');
-  const ctx = canvas.getContext('2d');
-  ctx.strokeStyle = '#D9E0E8';
-  ctx.lineWidth = 2.2;
-  ctx.lineCap = 'round';
-
-  let drawing = false;
-  const pos = (e) => {
-    const r = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / r.width;
-    const scaleY = canvas.height / r.height;
-    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
-    return {
-      x: (clientX - r.left) * scaleX,
-      y: (clientY - r.top) * scaleY
-    };
-  };
-
-  const start = (e) => { e.preventDefault(); drawing = true; const p = pos(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); };
-  const move = (e) => { if (!drawing) return; e.preventDefault(); const p = pos(e); ctx.lineTo(p.x, p.y); ctx.stroke(); };
-  const end = () => { drawing = false; };
-
-  canvas.addEventListener('mousedown', start);
-  canvas.addEventListener('mousemove', move);
-  canvas.addEventListener('mouseup', end);
-  canvas.addEventListener('mouseleave', end);
-  canvas.addEventListener('touchstart', start, { passive: false });
-  canvas.addEventListener('touchmove', move, { passive: false });
-  canvas.addEventListener('touchend', end);
-
-  $('#btnClearSig').addEventListener('click', () => {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
   });
 
-  $('#btnSaveSig').addEventListener('click', async () => {
-    const dataUrl = canvas.toDataURL('image/png');
-    const j = await getJob(currentJobId);
-    j.signature = dataUrl;
-    j.updatedAt = Date.now();
-    await putJob(j);
-    await addOutbox({
-      opId: uuid(),
-      type: 'ADD_SIGNATURE',
-      jobId: j.id,
-      status: 'pending',
-      createdAt: Date.now(),
-      payload: { hasSignature: true }
+  // Listen for Service Worker background sync triggers
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', async (ev) => {
+      if (ev.data?.type === 'SYNC_OUTBOX' && navigator.onLine) {
+        const res = await processOutbox();
+        if (res.processed > 0) {
+          toast(`Synced ${res.processed} queued item(s)`);
+          await refreshGlobalIndicators();
+        }
+      }
     });
-    await refreshQueueBanner();
-    toast('Signature saved offline');
-    renderSignature(j);
-  });
-}
+  }
 
-// ---------- Complete job ----------
-async function completeJob() {
-  if (!currentJobId) return;
-  const job = await getJob(currentJobId);
-  if (!job) return;
-
-  job.status = 'complete';
-  job.syncStatus = 'pending';
-  job.updatedAt = Date.now();
-  await putJob(job);
-
-  await addOutbox({
-    opId: uuid(),
-    type: 'COMPLETE_JOB',
-    jobId: job.id,
-    status: 'pending',
-    createdAt: Date.now(),
-    payload: {
-      title: job.title,
-      checklist: job.checklist,
-      form: job.form,
-      hasSignature: !!job.signature,
-      completedAt: new Date().toISOString()
-    }
-  });
-
-  await refreshQueueBanner();
-  toast(isOnline ? 'Queued & will sync shortly' : 'Saved offline — will sync when online');
-  showView('home');
-  await renderJobList();
-
-  if (isOnline) {
-    const result = await processOutbox();
-    if (result.processed) {
-      toast(`Synced ${result.processed} item(s)`);
-      await refreshQueueBanner();
-      await renderJobList();
-    }
+  // Celestial scroll progress indicator (compositor-only scaleX)
+  const progressBar = document.getElementById('scrollProgress');
+  if (progressBar) {
+    let ticking = false;
+    const updateProgress = () => {
+      const scrollTop = window.scrollY || document.documentElement.scrollTop || 0;
+      const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+      const ratio = docHeight > 0 ? Math.min(1, Math.max(0, scrollTop / docHeight)) : 0;
+      progressBar.style.transform = `scaleX(${ratio})`;
+      ticking = false;
+    };
+    window.addEventListener('scroll', () => {
+      if (!ticking) {
+        ticking = true;
+        window.requestAnimationFrame(updateProgress);
+      }
+    }, { passive: true });
+    updateProgress();
   }
 }
 
-// ---------- Tabs ----------
-$$('.cd-tabs .tab').forEach(tab => {
-  tab.addEventListener('click', () => {
-    $$('.cd-tabs .tab').forEach(t => t.classList.remove('active'));
-    tab.classList.add('active');
-    $$('.tab-panel').forEach(p => p.classList.remove('active'));
-    $(`#tab-${tab.dataset.tab}`).classList.add('active');
-  });
-});
-
-// ---------- Event wiring ----------
-$('#btnNewJob').addEventListener('click', createNewJob);
-$('#btnSeed').addEventListener('click', seedDemo);
-$('#btnBack').addEventListener('click', () => {
-  showView('home');
-  renderJobList();
-});
-$('#btnComplete').addEventListener('click', completeJob);
-$('#btnForceSync').addEventListener('click', async () => {
-  if (!navigator.onLine) {
-    toast('Still offline');
+// ---------- Network Watch ----------
+let hasInitialNetTick = false;
+watchOnline(async (online) => {
+  appState.isOnline = online;
+  await refreshGlobalIndicators();
+  if (!hasInitialNetTick) {
+    hasInitialNetTick = true;
     return;
   }
-  toast('Syncing…');
-  const result = await processOutbox();
-  toast(result.processed ? `Synced ${result.processed}` : 'Nothing to sync');
-  await refreshQueueBanner();
-  await renderJobList();
+  if (online) {
+    toast('Back online — processing queued items…');
+    const result = await processOutbox();
+    if (result.processed > 0) {
+      toast(`Processed ${result.processed} item(s)`, { type: 'success' });
+    }
+    await refreshGlobalIndicators();
+    if (appState.route === 'sync' || appState.route === 'dashboard') {
+      navigate(appState.route);
+    }
+  } else {
+    toast('Offline mode — changes are saved safely on device.');
+  }
 });
 
 // ---------- Boot ----------
-(async function init() {
-  updateNetUI(navigator.onLine);
-  await renderJobList();
-  await refreshQueueBanner();
-  // Request persistent storage for better offline retention
-  if (navigator.storage && navigator.storage.persist) {
+(async function boot() {
+  await loadSettings();
+  wireShellEvents();
+  updateInstallButton();
+
+  if (navigator.storage && typeof navigator.storage.persist === 'function') {
     navigator.storage.persist().catch(() => {});
   }
+
+  getBackendSyncStatus().then((status) => {
+    appState.backendStatus = status;
+  }).catch(() => {});
+
+  await navigate('dashboard');
+  await checkOverdueReminders();
 })();

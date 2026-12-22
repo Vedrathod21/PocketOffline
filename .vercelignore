@@ -1,0 +1,9 @@
+.aistudio
+.env
+.env.local
+bun.lock
+tests
+scripts
+docs/*.docx
+docs/*.pdf
+public/assets/aistudio

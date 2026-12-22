@@ -1,24 +1,39 @@
 {
+  "id": "/",
   "name": "PocketOffline — Cloud Dynasty",
-  "short_name": "PocketOffline",
-  "description": "Offline-first work orders, checklists, photos & signatures for field service teams. Syncs to Jobber when online.",
+  "short_name": "PocketOff",
+  "description": "Cloud Dynasty — Beyond Boundaries, Beyond Time. Offline-first field service management for work orders, CRM, billing, photos, signatures, and resilient sync.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#030509",
   "theme_color": "#030509",
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "icons": [
     {
       "src": "/icons/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
       "src": "/icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Work Orders",
+      "short_name": "Jobs",
+      "url": "/"
     }
   ]
 }
